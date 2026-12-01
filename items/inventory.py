@@ -60,6 +60,28 @@ class Inventory:
         self.__items.append(item)
         print(f"📦 {item.name}을(를) 획득했습니다.")
 
+    # ---------- 저장 / 불러오기 ----------
+    def to_list(self):
+        """저장용으로 아이템들을 딕셔너리 목록으로 변환합니다."""
+        return [item.to_dict() for item in self.__items]
+
+    def load_items(self, items):
+        """저장에서 복원한 아이템들로 인벤토리를 통째로 교체합니다. (메시지 출력 없음)
+
+        Args:
+            items (list[Item]): 복원된 아이템 목록
+
+        Raises:
+            TypeError: Item 이 아닌 값이 섞여 있는 경우
+            InventoryFullError: 최대 칸 수를 넘는 경우
+        """
+        items = list(items)
+        if not all(isinstance(i, Item) for i in items):
+            raise TypeError("Item 객체만 넣을 수 있습니다.")
+        if len(items) > self.__max_size:
+            raise InventoryFullError(f"아이템이 너무 많습니다. (최대 {self.__max_size}칸)")
+        self.__items = items
+
     # ---------- 아이템 꺼내기(제거) ----------
     def remove_item(self, index):
         """index 번째 아이템을 인벤토리에서 빼서 반환합니다. (상점 판매 등에 사용)"""
@@ -80,8 +102,8 @@ class Inventory:
         """
         try:
             item = self.get_item(index)   # 잘못된 번호면 ItemNotFoundError
-            item.use(target)              # 사용 불가 상황이면 ItemUseError
-                                          # ↑ 다형성: Potion 이면 회복, Weapon 이면 장착
+            result = item.use(target)     # 사용 불가 상황이면 ItemUseError
+                                          # ↑ 다형성: Potion 이면 회복, 장비면 착용
         except ItemError as e:
             # ItemError 의 자식 예외(ItemNotFoundError, ItemUseError ...)는 모두 여기서 잡힙니다.
             print(f"❌ 아이템 사용 실패: {e}")
@@ -90,6 +112,10 @@ class Inventory:
             # else: try 블록에서 예외가 '안 났을 때만' 실행
             if item.is_consumable:
                 self.__items.remove(item)
+            # 장비를 교체하면 use() 가 벗은 이전 장비(Item)를 돌려주므로 인벤토리에 다시 넣는다.
+            # (방금 착용한 장비가 빠져 자리가 비었으므로 항상 들어간다.)
+            if isinstance(result, Item):
+                self.__items.append(result)
             return True
         finally:
             # finally: 성공/실패와 상관없이 '항상' 실행

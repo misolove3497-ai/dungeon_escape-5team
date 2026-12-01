@@ -1,9 +1,11 @@
 """게임 전체 진행을 담당하는 Game 클래스.
 
 흐름:
-    메인 메뉴 → 캐릭터 선택 → 스테이지 선택 → 전투
+    메인 메뉴 → 캐릭터 슬롯(1~3) 선택 → 전투
+    - 빈 슬롯: 캐릭터를 골라 스테이지 1부터 시작
+    - 저장된 슬롯: 종료 직전 스테이지부터 다시 시작
     - 승리: 다음 스테이지 / 같은 스테이지 반복 중 선택
-    - 패배: 이전 스테이지로 돌아가고 HP 회복 후 스테이지 선택 화면으로
+    - 패배: 이전 스테이지로 돌아가고 HP를 회복한 뒤 재도전
 
 외부 모듈 계약 (담당자와 맞춰야 하는 부분):
     characters.player : Warrior, Mage, Archer  (Unit 자식, 인자 없이 생성 가능)
@@ -15,13 +17,15 @@
                         .use_item(index, user) -> 성공 True / 실패 False
                                                   (실패 사유는 내부에서 출력)
 """
-from characters.player import Archer, Mage, Warrior
+from characters.player import Archer, Mage, Player, Warrior
 from game.battle import Battle, BattleResult
 from game.ui import GameQuitRequested, confirm_quit, read_choice
 from items.inventory import Inventory
-from items.item import Potion
+from items.item import Equipment, Item, Potion
+from items.loot import DropTable, create_stage_reward
 from monsters.monster import create_monsters
-from core.exceptions import StageLockedError
+from core.exceptions import DatabaseError, GameError, InventoryFullError, SaveNotFoundError
+from db.database import DEFAULT_DROPS, MAX_SLOTS, Database
 
 MAX_STAGE = 5  # 마지막 스테이지 번호 (이것을 클리어하면 게임 클리어)
 CHARACTER_CLASSES = [
@@ -39,10 +43,17 @@ class Game:
         inventory: 플레이어 인벤토리
     """
 
-    def __init__(self):
-        """게임 상태를 초기화한다. 실제 진행은 run()에서 시작한다."""
+    def __init__(self, database=None):
+        """게임 상태를 초기화한다. 실제 진행은 run()에서 시작한다.
+
+        Args:
+            database (Database | None): 저장소. 없으면 기본 DB 파일(db/game.db)을 쓴다.
+        """
+        self._db = database
+        self._drops = None           # 몬스터 드랍표 (run() 시작 때 DB에서 불러온다)
+        self._slot = None            # 선택한 저장 슬롯 번호 (저장소가 없으면 None)
+        self._current_stage = 1      # 지금 도전 중인(이어할) 스테이지
         self._player = None
-        self._player_max_hp = 0
         self._inventory = None
         self._highest_unlocked = 1   # 지금까지 열린 가장 높은 스테이지
         self._cleared = set()        # 클리어한 스테이지 번호 집합
@@ -55,13 +66,16 @@ class Game:
         print("=" * 40)
         print("         DUNGEON ESCAPE")
         print("=" * 40)
+        if not self._open_database():
+            print("[경고] 저장 기능을 사용할 수 없습니다. 진행 상황이 저장되지 않습니다.")
+        self._load_drops()
         try:
             while True:
                 print("\n1. 게임 시작  2. 종료")
                 if read_choice("선택: ", 1, 2) == 2:
                     break
-                self._new_run()
-                self._play_run()
+                if self._select_slot():
+                    self._play_run()
         except GameQuitRequested:
             pass  # 게임 도중 종료를 확정한 경우
         print("게임을 종료합니다.")
@@ -69,20 +83,181 @@ class Game:
     # ------------------------------------------------------------------
     # 게임 진행 흐름
     # ------------------------------------------------------------------
+    def _load_drops(self):
+        """몬스터 드랍표를 DB에서 불러온다. DB를 쓸 수 없으면 기본 드랍표를 쓴다."""
+        rows = None
+        if self._db is not None:
+            try:
+                rows = self._db.load_drops()
+            except DatabaseError as e:
+                print(f"[저장소 오류] 드랍표를 불러올 수 없어 기본값을 씁니다: {e}")
+        if rows is None:
+            keys = ("monster_type", "item_type", "name", "price", "value", "chance")
+            rows = [dict(zip(keys, row)) for row in DEFAULT_DROPS]
+        self._drops = DropTable(rows)
+
+    def _open_database(self):
+        """저장소를 준비한다.
+
+        Returns:
+            bool: 저장소를 사용할 수 있으면 True, 실패하면 False
+        """
+        if self._db is None:
+            try:
+                self._db = Database()
+            except DatabaseError as e:
+                print(f"[저장소 오류] {e}")
+                return False
+        return True
+
+    def _select_slot(self):
+        """캐릭터 슬롯(1~3) 화면을 보여 주고 시작할 게임을 준비한다.
+
+        - 비어 있는 슬롯: 새 캐릭터를 만들어 스테이지 1부터 시작한다.
+        - 저장된 슬롯: 종료 직전의 스테이지부터 다시 시작한다.
+        - 4번으로 슬롯을 삭제할 수 있다.
+        저장소를 쓸 수 없으면 슬롯 없이 새 캐릭터로 바로 시작한다(저장 안 됨).
+
+        Returns:
+            bool: 게임을 시작할 준비가 되었으면 True, 뒤로 갔으면 False
+        """
+        if self._db is None:
+            self._slot = None
+            self._new_run()
+            return True
+        while True:
+            saves = self._list_saves()
+            print("\n[캐릭터 슬롯]")
+            for slot, info in saves.items():
+                if info is None:
+                    print(f"  {slot}. (빈 슬롯)")
+                else:
+                    print(f"  {slot}. {info['name']} - 스테이지 {info['current_stage']}, "
+                          f"HP {info['hp']}/{info['max_hp']}")
+            print("  4. 슬롯 삭제  0. 뒤로")
+            choice = read_choice("선택: ", 0, 4)
+            if choice == 0:
+                return False
+            if choice == 4:
+                self._delete_slot(saves)
+                continue
+            self._slot = choice
+            if saves[choice] is None:
+                self._new_run()
+                return True
+            if self._load_run(choice):
+                return True
+
+    def _list_saves(self):
+        """슬롯별 저장 요약을 가져온다. 저장소 오류가 나면 모두 빈 슬롯으로 본다.
+
+        Returns:
+            dict[int, dict | None]: 슬롯 번호 → 저장 요약(없으면 None)
+        """
+        try:
+            return self._db.list_saves()
+        except DatabaseError as e:
+            print(f"[저장소 오류] {e}")
+            return {slot: None for slot in range(1, MAX_SLOTS + 1)}
+
+    def _delete_slot(self, saves):
+        """삭제할 슬롯을 고르게 하고, 확인을 받은 뒤 지운다.
+
+        Args:
+            saves (dict): _list_saves() 결과 (저장이 있는 슬롯만 삭제 가능)
+        """
+        slot = read_choice("삭제할 슬롯 번호 (0. 취소): ", 0, MAX_SLOTS)
+        if slot == 0:
+            return
+        if saves[slot] is None:
+            print("비어 있는 슬롯입니다.")
+            return
+        print(f"슬롯 {slot}의 '{saves[slot]['name']}' 저장 데이터를 삭제할까요?")
+        print("  1. 예  2. 아니오")
+        if read_choice("선택: ", 1, 2) == 1:
+            try:
+                self._db.delete_save(slot)
+                print("삭제했습니다.")
+            except DatabaseError as e:
+                print(f"[저장소 오류] {e}")
+
     def _new_run(self):
-        """새 게임을 시작할 때 상태를 초기화하고 캐릭터를 고르게 한다."""
+        """새 캐릭터를 만들고 스테이지 1부터 시작하도록 상태를 초기화한다."""
         self._select_character()
         self._highest_unlocked = 1
         self._cleared = set()
+        self._current_stage = 1
+
+    def _save(self):
+        """현재 진행 상황(이어할 스테이지 포함)을 선택한 슬롯에 저장한다.
+
+        저장소나 슬롯이 없으면 아무것도 하지 않고, 저장에 실패해도 게임은 계속 진행한다.
+        """
+        if self._db is None or self._slot is None:
+            return
+        state = {
+            "player": self._player.to_dict(),
+            "inventory": self._inventory.to_list(),
+            "equipment": {part: item.to_dict()
+                          for part, item in self._player.equipment.items()},
+            "highest_unlocked": self._highest_unlocked,
+            "current_stage": self._current_stage,
+            "cleared": self._cleared,
+        }
+        try:
+            self._db.save_game(state, self._slot)
+        except DatabaseError as e:
+            print(f"[경고] 저장에 실패했습니다: {e}")
+
+    def _load_run(self, slot):
+        """슬롯의 저장 데이터를 불러와 플레이어·인벤토리·진행도를 복원한다.
+
+        Args:
+            slot (int): 불러올 슬롯 번호
+
+        Returns:
+            bool: 불러오기에 성공했으면 True, 저장이 없거나 손상되었으면 False
+        """
+        try:
+            data = self._db.load_game(slot)
+            player = Player.from_dict(data["player"])
+            inventory = Inventory()
+            inventory.load_items([Item.from_dict(d) for d in data["inventory"]])
+            for part, item_data in data["equipment"].items():
+                item = Item.from_dict(item_data)
+                if not isinstance(item, Equipment) or item.SLOT != part:
+                    raise ValueError(f"착용 장비 데이터가 올바르지 않습니다: {part}")
+                player.attach_equipment(item)
+            highest = data["highest_unlocked"]
+            current = data["current_stage"]
+            if not (1 <= current <= highest <= MAX_STAGE):
+                raise ValueError(f"스테이지 값이 올바르지 않습니다: {current}/{highest}")
+        except SaveNotFoundError:
+            print("저장된 게임이 없습니다.")
+            return False
+        except (GameError, ValueError, KeyError, TypeError) as e:
+            print(f"[오류] 저장 데이터를 불러올 수 없습니다: {e}")
+            return False
+        self._player = player
+        self._inventory = inventory
+        self._highest_unlocked = highest
+        self._current_stage = current
+        self._cleared = set(data["cleared"])
+        print(f"\n{player.name}(HP {player.hp}/{player.max_hp}) 불러왔습니다. "
+              f"스테이지 {current}부터 다시 시작합니다.")
+        return True
 
     def _play_run(self):
         """전투 → 클리어/패배 처리를 반복하다가 게임이 끝나면 반환한다.
 
+        스테이지를 시작할 때마다 저장하므로, 중간에 종료해도 그 스테이지부터 다시 시작한다.
         - 승리: 다음 스테이지 또는 같은 스테이지 반복을 고른다.
         - 패배: 이전 스테이지로 자동 이동하고 HP를 회복한 뒤 바로 재도전한다.
         """
-        stage = self._select_stage()
+        stage = self._current_stage
         while True:
+            self._current_stage = stage
+            self._save()
             result = self._fight(stage)
 
             if result == BattleResult.LOSE:
@@ -107,46 +282,11 @@ class Game:
 
         _, player_class = CHARACTER_CLASSES[index]
         self._player = player_class()
-        self._player_max_hp = self._player.hp
 
         # 시작 아이템: 포션 1개 (아이템 담당 구현에 맞춰 조정)
         self._inventory = Inventory()
         self._inventory.add_item(Potion())
         print(f"\n{self._player.name}을(를) 선택했습니다.")
-
-    def _select_stage(self):
-        """열려 있는 스테이지 목록을 보여 주고 하나를 고르게 한다.
-
-        Returns:
-            int: 선택한 스테이지 번호
-        """
-        print("\n[스테이지 선택]")
-        for stage in range(1, self._highest_unlocked + 1):
-            mark = "클리어" if stage in self._cleared else "미클리어"
-            print(f"  {stage}. 스테이지 {stage} ({mark})")
-        print("  0. 게임 종료")
-        while True:
-            choice = read_choice("스테이지 번호: ", 0, self._highest_unlocked)
-            if choice == 0:
-                confirm_quit()  # '아니오'면 스테이지 목록으로 돌아간다.
-                continue
-            return self._check_stage_unlocked(choice)
-
-    def _check_stage_unlocked(self, stage):
-        """선택한 스테이지가 열려 있는지 확인한다.
-
-        Args:
-            stage (int): 선택한 스테이지 번호
-
-        Returns:
-            int: 검증을 통과한 스테이지 번호
-
-        Raises:
-            StageLockedError: 아직 열리지 않은 스테이지인 경우
-        """
-        if not 1 <= stage <= self._highest_unlocked:
-            raise StageLockedError(f"스테이지 {stage}은(는) 아직 열리지 않았습니다.")
-        return stage
 
     def _fight(self, stage):
         """해당 스테이지의 몬스터를 만들어 전투를 진행한다.
@@ -160,7 +300,7 @@ class Game:
             BattleResult: 전투 결과
         """
         monsters = create_monsters(stage)
-        battle = Battle(self._player, monsters, self._inventory, stage)
+        battle = Battle(self._player, monsters, self._inventory, stage, self._drops)
         return battle.start()
 
     def _on_clear(self, stage):
@@ -169,10 +309,53 @@ class Game:
         Args:
             stage (int): 방금 클리어한 스테이지 번호
         """
+        first_clear = stage not in self._cleared
         self._cleared.add(stage)
         self._highest_unlocked = max(self._highest_unlocked,
                                      min(stage + 1, MAX_STAGE))
         print(f"\n스테이지 {stage} 클리어!")
+        if first_clear:
+            self._grow_player()
+        # 다음 스테이지를 낮은 HP로 시작해 패배·후퇴가 반복되지 않도록 HP를 회복한다.
+        self._restore_hp()
+        print(f"HP가 모두 회복되었습니다. (HP {self._player.hp}/{self._player.max_hp})")
+        if first_clear:
+            self._give_stage_equipment(stage)
+        self._give_clear_reward()
+        # 선택 화면에서 종료해도 클리어 기록이 남고, 다음 스테이지부터 이어진다.
+        self._current_stage = min(stage + 1, MAX_STAGE)
+        self._save()
+
+    def _grow_player(self):
+        """스테이지를 처음 클리어한 보상으로 캐릭터 능력치를 소폭 올린다."""
+        hp_up, atk_up = self._player.grow()
+        print(f"성장! 최대 HP +{hp_up}, 공격력 +{atk_up} "
+              f"(최대 HP {self._player.max_hp}, 공격력 {self._player.atk})")
+
+    def _give_stage_equipment(self, stage):
+        """스테이지 첫 클리어 보상 장비를 인벤토리에 넣는다 (보상이 없거나 가득 차면 건너뜀).
+
+        Args:
+            stage (int): 방금 클리어한 스테이지 번호
+        """
+        item = create_stage_reward(stage)
+        if item is None:
+            return
+        try:
+            self._inventory.add_item(item)
+            print("   (인벤토리에서 착용하면 능력치가 오릅니다.)")
+        except InventoryFullError:
+            print(f"인벤토리가 가득 차서 보상 장비({item.name})를 받지 못했습니다.")
+
+    def _give_clear_reward(self):
+        """스테이지 클리어 보상으로 회복 물약을 하나 인벤토리에 넣는다.
+
+        인벤토리가 가득 차 있으면 보상을 받지 못하고 안내만 출력한다.
+        """
+        try:
+            self._inventory.add_item(Potion())
+        except InventoryFullError:
+            print("인벤토리가 가득 차서 보상 물약을 받지 못했습니다.")
 
     def _choose_next_stage(self, stage):
         """클리어 후 다음 스테이지로 갈지 같은 스테이지를 반복할지 고르게 한다.
@@ -212,9 +395,6 @@ class Game:
     def _restore_hp(self):
         """플레이어 HP를 최대치로 되돌린다.
 
-        Unit의 HP는 take_damage()로만 바꿔야 하므로, 회복량을 음수 피해로
-        전달해 체력을 채운다.
+        Player.restore_hp()로 최대 체력(max_hp)까지 채운다.
         """
-        missing = self._player_max_hp - self._player.hp
-        if missing > 0:
-            self._player.take_damage(-missing)
+        self._player.restore_hp(self._player.max_hp)

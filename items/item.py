@@ -71,6 +71,29 @@ class Item:
         """
         raise NotImplementedError(f"{self.__class__.__name__} 클래스는 use() 를 구현해야 합니다.")
 
+    def to_dict(self):
+        """저장용 딕셔너리로 변환합니다. 자식 클래스가 value(고유 수치)를 채웁니다.
+
+        Returns:
+            dict: item_type(클래스 이름), name, price, value
+        """
+        return {"item_type": type(self).__name__, "name": self.name,
+                "price": self.price, "value": 0}
+
+    @staticmethod
+    def from_dict(data):
+        """to_dict() 결과에서 알맞은 자식 클래스(Potion/Weapon)의 아이템을 만듭니다.
+
+        Raises:
+            ItemError: 알 수 없는 아이템 종류인 경우
+            KeyError: 필요한 항목이 없는 경우
+            ValueError: 가격·수치가 올바르지 않은 경우
+        """
+        cls = _ITEM_TYPES.get(data["item_type"])
+        if cls is None:
+            raise ItemError(f"알 수 없는 아이템 종류입니다: {data['item_type']}")
+        return cls(data["name"], data["price"], data["value"])
+
     def __str__(self):
         """print(item) 했을 때 보여줄 문자열. 자식 클래스에서 오버라이딩합니다."""
         return f"{self.name} ({self.price}G)"
@@ -128,6 +151,12 @@ class Potion(Item):  # ← 괄호 안에 부모 클래스를 쓰면 '상속'
         print(f"🧪 {target.name}이(가) {self.name}을(를) 사용! HP +{healed} (현재 HP: {target.hp})")
         return healed
 
+    def to_dict(self):
+        """부모의 저장 항목에 회복량(value)을 채웁니다 (오버라이딩)."""
+        data = super().to_dict()
+        data["value"] = self.heal_amount
+        return data
+
     # ---------- 오버라이딩: 출력 형식 재정의 ----------
     def __str__(self):
         # super().__str__() 로 부모의 출력 결과를 가져와 뒤에 정보를 덧붙임
@@ -137,34 +166,162 @@ class Potion(Item):  # ← 괄호 안에 부모 클래스를 쓰면 '상속'
 # ============================================================
 # 자식 클래스 2: Weapon (무기)
 # ============================================================
-class Weapon(Item):
-    """장착하면 공격력(atk)을 올려주는 무기"""
+class Equipment(Item):
+    """캐릭터가 착용해서 능력치를 올리는 장비의 공통 부모 클래스.
+
+    부위(SLOT)마다 한 개씩만 착용할 수 있고, 이미 착용 중이면 교체되어
+    이전 장비가 인벤토리로 돌아옵니다. 직접 만들지 않고 Weapon, Armor, Helmet 을 씁니다.
+
+    자식 클래스는 SLOT, SLOT_LABEL, apply_to(), remove_from(), effect_text() 를 정의합니다.
+    """
+
+    SLOT = ""          # 장착 부위 키 (weapon / armor / helmet)
+    SLOT_LABEL = ""    # 화면에 보여 줄 부위 이름
+
+    def __init__(self, name, price, bonus):
+        """장비를 만듭니다.
+
+        Args:
+            name (str): 장비 이름
+            price (int): 가격
+            bonus (int): 능력치 증가량 (1 이상)
+
+        Raises:
+            ValueError: 증가량이 1 미만인 경우
+        """
+        super().__init__(name, price)
+        if not isinstance(bonus, int) or bonus <= 0:
+            raise ValueError("장비 능력치 증가량은 1 이상의 정수여야 합니다.")
+        self.__bonus = bonus
+
+    @property
+    def bonus(self):
+        """능력치 증가량 (읽기 전용)"""
+        return self.__bonus
+
+    def apply_to(self, target):
+        """착용했을 때 target 의 능력치를 올립니다. 자식 클래스가 오버라이딩합니다."""
+        raise NotImplementedError(f"{self.__class__.__name__} 클래스는 apply_to() 를 구현해야 합니다.")
+
+    def remove_from(self, target):
+        """벗었을 때 target 의 능력치를 되돌립니다. 자식 클래스가 오버라이딩합니다."""
+        raise NotImplementedError(f"{self.__class__.__name__} 클래스는 remove_from() 를 구현해야 합니다.")
+
+    def effect_text(self):
+        """능력치 효과를 짧은 문자열로 돌려줍니다. 예) '공격력 +5'"""
+        raise NotImplementedError(f"{self.__class__.__name__} 클래스는 effect_text() 를 구현해야 합니다.")
+
+    # ---------- 오버라이딩: 부모의 use() 를 '착용' 동작으로 재정의 ----------
+    def use(self, target):
+        """target 에게 장비를 착용시킵니다.
+
+        같은 부위에 착용 중인 장비가 있으면 교체되고, 벗은 장비를 반환합니다.
+        (Inventory.use_item 이 반환된 장비를 인벤토리에 다시 넣습니다.)
+
+        Returns:
+            Equipment | None: 교체되어 벗겨진 이전 장비 (없으면 None)
+
+        Raises:
+            ItemUseError: target 이 쓰러져 있는 경우
+        """
+        if not target.is_alive():
+            raise ItemUseError(f"{target.name}은(는) 이미 쓰러져서 {self.SLOT_LABEL}을(를) 착용할 수 없습니다.")
+        previous = target.equip(self)
+        print(f"🛡️  {target.name}이(가) {self.name}을(를) 착용! ({self.SLOT_LABEL} {self.effect_text()})")
+        if previous is not None:
+            print(f"   (벗은 {previous.name}은(는) 인벤토리로 돌아갑니다.)")
+        return previous
+
+    def to_dict(self):
+        """부모의 저장 항목에 능력치 증가량(value)을 채웁니다 (오버라이딩)."""
+        data = super().to_dict()
+        data["value"] = self.bonus
+        return data
+
+    def __str__(self):
+        return f"[{self.SLOT_LABEL}] {super().__str__()} - {self.effect_text()}"
+
+
+class Weapon(Equipment):
+    """착용하면 공격력(atk)을 올려주는 무기"""
+
+    SLOT = "weapon"
+    SLOT_LABEL = "무기"
 
     def __init__(self, name="낡은 검", price=50, atk_bonus=5):
-        super().__init__(name, price)
-
-        if atk_bonus <= 0:
-            raise ValueError("공격력 보너스는 1 이상이어야 합니다.")
-        self.__atk_bonus = atk_bonus
+        super().__init__(name, price, atk_bonus)
 
     @property
     def atk_bonus(self):
         """추가 공격력 (읽기 전용)"""
-        return self.__atk_bonus
+        return self.bonus
 
-    # ※ is_consumable 은 부모의 기본값(True)을 그대로 상속받습니다.
-    #   → 장착한 무기는 캐릭터가 들고 있으므로 인벤토리에서는 빠집니다.
+    def apply_to(self, target):
+        """target 의 공격력을 올립니다."""
+        target.atk += self.bonus
 
-    # ---------- 오버라이딩: 부모의 use() 를 '장착' 동작으로 재정의 ----------
-    def use(self, target):
-        """target 에게 무기를 장착시켜 공격력을 올립니다. 올라간 공격력을 반환합니다."""
-        if not target.is_alive():
-            raise ItemUseError(f"{target.name}은(는) 이미 쓰러져서 무기를 장착할 수 없습니다.")
+    def remove_from(self, target):
+        """target 의 공격력을 원래대로 되돌립니다."""
+        target.atk -= self.bonus
 
-        # Unit 의 atk 는 공개 속성이므로 직접 더할 수 있습니다.
-        target.atk += self.atk_bonus
-        print(f"⚔️  {target.name}이(가) {self.name}을(를) 장착! 공격력 +{self.atk_bonus} (현재 공격력: {target.atk})")
-        return self.atk_bonus
+    def effect_text(self):
+        return f"공격력 +{self.bonus}"
 
-    def __str__(self):
-        return f"[무기] {super().__str__()} - 공격력 +{self.atk_bonus}"
+
+class Armor(Equipment):
+    """착용하면 방어력(받는 피해 감소)을 올려주는 갑옷"""
+
+    SLOT = "armor"
+    SLOT_LABEL = "갑옷"
+
+    def __init__(self, name="가죽 갑옷", price=60, defense_bonus=1):
+        super().__init__(name, price, defense_bonus)
+
+    @property
+    def defense_bonus(self):
+        """추가 방어력 (읽기 전용)"""
+        return self.bonus
+
+    def apply_to(self, target):
+        """target 의 방어력을 올립니다."""
+        target.defense += self.bonus
+
+    def remove_from(self, target):
+        """target 의 방어력을 원래대로 되돌립니다."""
+        target.defense -= self.bonus
+
+    def effect_text(self):
+        return f"방어력 +{self.bonus}"
+
+
+class Helmet(Equipment):
+    """착용하면 최대 HP를 올려주는 투구 (착용 시 늘어난 만큼 HP도 함께 채워짐)"""
+
+    SLOT = "helmet"
+    SLOT_LABEL = "투구"
+
+    def __init__(self, name="가죽 투구", price=40, hp_bonus=15):
+        super().__init__(name, price, hp_bonus)
+
+    @property
+    def hp_bonus(self):
+        """추가 최대 HP (읽기 전용)"""
+        return self.bonus
+
+    def apply_to(self, target):
+        """target 의 최대 HP를 올리고 그만큼 현재 HP도 채웁니다."""
+        target.max_hp += self.bonus
+        target.heal(self.bonus)
+
+    def remove_from(self, target):
+        """target 의 최대 HP를 되돌리고, 현재 HP가 최대치를 넘으면 맞춥니다."""
+        target.max_hp -= self.bonus
+        if target.hp > target.max_hp:
+            target.restore_hp(target.max_hp)
+
+    def effect_text(self):
+        return f"최대 HP +{self.bonus}"
+
+
+# 저장 데이터의 item_type → 클래스 대응표 (Item.from_dict 에서 사용)
+_ITEM_TYPES = {"Potion": Potion, "Weapon": Weapon, "Armor": Armor, "Helmet": Helmet}

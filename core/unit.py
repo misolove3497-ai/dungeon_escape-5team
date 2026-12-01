@@ -29,6 +29,19 @@ class Unit:
         """
         self.__hp = max(0, self.__hp - amount)
 
+    def restore_hp(self, value):
+        """저장된 값 등으로 체력을 직접 되돌린다 (불러오기 전용).
+
+        Args:
+            value (int): 설정할 체력 (0 이상의 정수)
+
+        Raises:
+            ValueError: 0 이상의 정수가 아닌 경우
+        """
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"체력은 0 이상의 정수여야 합니다. (입력값: {value})")
+        self.__hp = value
+
     def is_alive(self):
         """생존 여부를 반환한다.
 

@@ -16,7 +16,9 @@ core/exceptions.py
         │   ├── InventoryFullError
         │   └── ItemNotFoundError
         ├── InvalidChoiceError   (메뉴 입력 관련)
-        └── StageLockedError     (스테이지 진행 관련)
+        ├── StageLockedError     (스테이지 진행 관련)
+        └── DatabaseError        (저장/불러오기 관련)
+            └── SaveNotFoundError
 
   → except ItemError:  아이템 관련 오류만 잡기
   → except GameError:  게임에서 발생한 모든 오류 잡기
@@ -64,4 +66,17 @@ class InvalidChoiceError(GameError):
 
 class StageLockedError(GameError):
     """아직 열리지 않은 스테이지를 선택했을 때 발생한다."""
+    pass
+
+
+# ============================================================
+# 저장(DB) 관련 예외
+# ============================================================
+class DatabaseError(GameError):
+    """DB 연결·저장·불러오기 중 오류가 났을 때 발생한다."""
+    pass
+
+
+class SaveNotFoundError(DatabaseError):
+    """불러올 저장 데이터가 없을 때 발생한다."""
     pass

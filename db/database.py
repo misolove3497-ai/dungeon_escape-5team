@@ -15,6 +15,9 @@ from datetime import datetime
 from pathlib import Path
 
 from core.exceptions import DatabaseError, SaveNotFoundError
+from db.monster_data import MONSTER_TYPES, STAGE_MONSTERS
+
+SCHEMA_PATH = Path(__file__).resolve().parent / "schema.sql"
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parent / "game.db"  # DB 파일은 db 폴더에 함께 보관
 MAX_SLOTS = 3  # 캐릭터 저장 슬롯 개수
@@ -107,6 +110,7 @@ class Database:
             raise DatabaseError(f"저장 폴더를 만들 수 없습니다: {e}") from e
         with self.__connect() as conn:
             conn.executescript(_SCHEMA)
+            self.__init_monster_tables(conn)
             # 이전 버전 DB(current_stage, defense 열 없음)를 사용 중이면 열을 추가한다.
             columns = [r[1] for r in conn.execute("PRAGMA table_info(save_slot)")]
             if "current_stage" not in columns:
@@ -120,6 +124,49 @@ class Database:
             if "defense" not in columns:
                 conn.execute("ALTER TABLE save_slot"
                              " ADD COLUMN defense INTEGER NOT NULL DEFAULT 0")
+
+    @property
+    def path(self):
+        """DB 파일 경로 (읽기 전용)"""
+        return self.__path
+
+    @staticmethod
+    def __init_monster_tables(conn):
+        """몬스터 테이블을 만들고, 비어 있으면 기본 몬스터 데이터를 넣는다."""
+        conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        conn.executemany(
+            "INSERT OR IGNORE INTO monster_type "
+            "(type_key, name, base_hp, base_atk, hp_growth, atk_growth) VALUES (?,?,?,?,?,?)",
+            MONSTER_TYPES)
+        conn.executemany(
+            "INSERT OR IGNORE INTO stage_monster (floor, slot, type_key, count) VALUES (?,?,?,?)",
+            STAGE_MONSTERS)
+
+    def reset_monster_data(self):
+        """몬스터 테이블을 비우고 기본 데이터를 다시 넣는다 (db/seed.py 에서 사용)."""
+        with self.__connect() as conn:
+            conn.execute("DELETE FROM stage_monster")
+            conn.execute("DELETE FROM monster_type")
+            self.__init_monster_tables(conn)
+
+    def load_stage_monsters(self, floor):
+        """해당 층에 등장하는 몬스터 구성과 능력치를 읽어온다.
+
+        Returns:
+            list[dict]: slot 순서대로 type_key, name, base_hp, base_atk,
+                        hp_growth, atk_growth, count. 데이터가 없으면 빈 리스트.
+
+        Raises:
+            DatabaseError: DB 조회에 실패한 경우
+        """
+        with self.__connect() as conn:
+            rows = conn.execute(
+                "SELECT t.type_key, t.name, t.base_hp, t.base_atk, t.hp_growth,"
+                " t.atk_growth, s.count FROM stage_monster AS s"
+                " JOIN monster_type AS t ON t.type_key = s.type_key"
+                " WHERE s.floor = ? ORDER BY s.slot", (floor,)).fetchall()
+        keys = ("type_key", "name", "base_hp", "base_atk", "hp_growth", "atk_growth", "count")
+        return [dict(zip(keys, row)) for row in rows]
 
     def load_drops(self):
         """몬스터 드랍표를 DB에서 읽어 온다.

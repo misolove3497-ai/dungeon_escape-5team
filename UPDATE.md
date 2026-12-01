@@ -112,3 +112,12 @@ SQLite(표준 `sqlite3`, 설치 불필요)로 **캐릭터 상태 + 인벤토리 
 - **구조:** `Database.load_drops()` → `items/loot.py`의 `DropTable.roll(monster)` → `Battle`. `Game`이 시작할 때 드랍표를 한 번 불러와 전투에 넘긴다. DB를 못 열면 기본표를 메모리에서 쓴다.
 - 잘못된 행(알 수 없는 아이템 종류 등)은 건너뛴다.
 - 기본 확률은 README의 '몬스터 드랍' 표 참고.
+
+## 추가 변경 (6차): origin/monster 브랜치 병합 (몬스터 데이터를 DB에서 읽기)
+- `origin/monster`(몬스터 데이터를 SQLite에서 읽기)를 병합했다. 충돌한 `db/database.py`, `db/__init__.py`, `.gitignore`는 다음과 같이 풀었다.
+  - `Database`는 하나로 통합: 슬롯 저장·드랍표 기능에 `monster` 쪽의 `load_stage_monsters()`, `reset_monster_data()`, `path`를 옮겨 왔다. 생성자가 몬스터 테이블도 함께 만들고 기본 데이터를 채운다.
+  - `DatabaseError`는 `core/exceptions.py`의 것으로 통일했다 (`db`에서 다시 내보냄).
+  - `.gitignore`는 `db/*.db`.
+- `create_monsters(floor, database=None)`: `Game`이 가진 `Database`를 넘겨 쓰게 했다(없으면 기본 DB 파일을 연다).
+- `Game._play_run()`: 몬스터 데이터를 읽지 못해 `MonsterError`가 나면 프로그램이 죽지 않고 오류를 보여 준 뒤 메인 메뉴로 돌아간다.
+- 확인: 몬스터 구성·능력치가 병합 전과 동일, 기존 세이브 3건 보존, DB에서 수치 변경 반영, `reset_monster_data()`가 세이브를 지우지 않음, 드랍 동작.

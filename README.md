@@ -85,6 +85,8 @@ python main.py
 | `cleared_stage` | 슬롯별 클리어한 스테이지 번호 |
 | `inventory_item` | 슬롯별 아이템 (item_type, name, price, value, position) |
 | `equipment_item` | 슬롯별 착용 장비 (part, item_type, name, price, value) |
+| `monster_type` | 몬스터 종류별 기본 HP/공격력과 층당 성장률 (type_key, name, base_hp, base_atk, hp_growth, atk_growth) |
+| `stage_monster` | 층(floor)별 등장 몬스터 구성 (floor, slot, type_key, count) |
 | `drop_rate` | 몬스터별 드랍표 (monster_type, item_type, name, price, value, chance%) |
 
 ### 성장과 장비
@@ -103,6 +105,10 @@ python main.py
 - **장비 종류:** 무기(공격력), 갑옷(방어력: 받는 피해를 그만큼 줄이며 최소 1), 투구(최대 HP). 부위마다 1개씩 착용합니다.
 - **착용 방법:** 내 턴에 `2. 인벤토리`에서 장비를 고르면 착용됩니다. 장비 착용은 턴을 소비하지 않습니다. 같은 부위에 착용 중인 장비가 있으면 교체되고, 벗은 장비는 인벤토리로 돌아옵니다.
 - 착용 중인 장비는 인벤토리 화면 위쪽에 `[착용 중]`으로 표시되고, 전투 화면에는 `ATK`, `DEF`가 표시됩니다.
+
+### 몬스터 데이터 (DB)
+
+몬스터의 능력치와 층별 등장 구성은 DB의 `monster_type`, `stage_monster` 테이블에서 읽습니다. 처음 실행하면 `db/monster_data.py`의 기본값으로 채워지고, 이후에는 DB 값을 고치면 밸런스가 바뀝니다. 기본값으로 되돌리려면 프로젝트 폴더에서 `python db/seed.py`를 실행합니다(저장 데이터는 지워지지 않습니다). 몬스터 데이터를 읽지 못하면 오류 메시지를 보여 주고 메인 메뉴로 돌아갑니다.
 
 ### 몬스터 드랍
 
@@ -162,7 +168,10 @@ dungeon_escape-5team/
 │   └── inventory.py         # Inventory
 │
 ├── db/                      # 저장 계층 (DB 관련 파일은 이 폴더에 모은다)
-│   ├── database.py          # Database (SQLite 저장/불러오기)
+│   ├── database.py          # Database (SQLite 저장/불러오기, 몬스터·드랍 데이터 읽기)
+│   ├── schema.sql           # 몬스터 테이블 정의
+│   ├── monster_data.py      # 몬스터 기본 데이터 (층별 구성, 능력치)
+│   ├── seed.py              # 몬스터 데이터를 기본값으로 되돌리는 스크립트
 │   └── game.db              # 실행 시 자동 생성되는 저장 파일 (git 제외)
 │
 └── game/                    # 게임 진행·전투 담당

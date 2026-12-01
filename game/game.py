@@ -23,7 +23,7 @@ from game.ui import GameQuitRequested, confirm_quit, read_choice
 from items.inventory import Inventory
 from items.item import Equipment, Item, Potion
 from items.loot import DropTable, create_stage_reward
-from monsters.monster import create_monsters
+from monsters.monster import MonsterError, create_monsters
 from core.exceptions import DatabaseError, GameError, InventoryFullError, SaveNotFoundError
 from db.database import DEFAULT_DROPS, MAX_SLOTS, Database
 
@@ -258,7 +258,12 @@ class Game:
         while True:
             self._current_stage = stage
             self._save()
-            result = self._fight(stage)
+            try:
+                result = self._fight(stage)
+            except MonsterError as e:
+                # 몬스터 데이터(DB)를 읽지 못하면 전투를 할 수 없으므로 메뉴로 돌아간다.
+                print(f"[오류] 몬스터를 불러올 수 없어 게임을 중단합니다: {e}")
+                return
 
             if result == BattleResult.LOSE:
                 stage = self._on_defeat(stage)
@@ -299,7 +304,7 @@ class Game:
         Returns:
             BattleResult: 전투 결과
         """
-        monsters = create_monsters(stage)
+        monsters = create_monsters(stage, self._db)
         battle = Battle(self._player, monsters, self._inventory, stage, self._drops)
         return battle.start()
 
